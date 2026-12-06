@@ -1,0 +1,613 @@
+[
+  {
+    "file": "01_grid_now_tight.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": true,
+    "note": "tight, bright UI",
+    "source": ".temp/grid_now.png",
+    "box": [
+      826,
+      226,
+      959,
+      347
+    ],
+    "size": [
+      133,
+      121
+    ]
+  },
+  {
+    "file": "02_grid_now_loose.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "loose +30%, centred",
+    "source": ".temp/grid_now.png",
+    "box": [
+      806,
+      206,
+      979,
+      367
+    ],
+    "size": [
+      173,
+      161
+    ]
+  },
+  {
+    "file": "03_old_tight.png",
+    "cells": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        0
+      ]
+    ],
+    "tight": true,
+    "note": "tight, old UI",
+    "source": ".temp/mumu_20261205_223745.png",
+    "box": [
+      924,
+      360,
+      1023,
+      450
+    ],
+    "size": [
+      99,
+      90
+    ]
+  },
+  {
+    "file": "04_old_loose.png",
+    "cells": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "loose +35%, centred",
+    "source": ".temp/mumu_20261205_223745.png",
+    "box": [
+      894,
+      330,
+      1053,
+      480
+    ],
+    "size": [
+      159,
+      150
+    ]
+  },
+  {
+    "file": "05_check3_tight.png",
+    "cells": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ]
+    ],
+    "tight": true,
+    "note": "tight, half-scale frame",
+    "source": ".temp/grid_check3_preview.png",
+    "box": [
+      384,
+      165,
+      475,
+      251
+    ],
+    "size": [
+      91,
+      86
+    ]
+  },
+  {
+    "file": "06_check3_loose.png",
+    "cells": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ]
+    ],
+    "tight": false,
+    "note": "loose +20%, centred",
+    "source": ".temp/grid_check3_preview.png",
+    "box": [
+      370,
+      150,
+      489,
+      266
+    ],
+    "size": [
+      119,
+      116
+    ]
+  },
+  {
+    "file": "07_window_tight.png",
+    "cells": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    "tight": true,
+    "note": "tight, digits on a window frame",
+    "source": ".temp/detected_20261206_004316.png",
+    "box": [
+      262,
+      490,
+      362,
+      581
+    ],
+    "size": [
+      100,
+      91
+    ]
+  },
+  {
+    "file": "08_window_loose.png",
+    "cells": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "loose +30%, centred",
+    "source": ".temp/detected_20261206_004316.png",
+    "box": [
+      240,
+      470,
+      384,
+      601
+    ],
+    "size": [
+      144,
+      131
+    ]
+  },
+  {
+    "file": "09_dim_tight.png",
+    "cells": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "tight": true,
+    "note": "tight, tiny dim glyphs",
+    "source": ".temp/now2.png",
+    "box": [
+      708,
+      627,
+      757,
+      674
+    ],
+    "size": [
+      49,
+      47
+    ]
+  },
+  {
+    "file": "10_dim_loose.png",
+    "cells": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "loose +45%, centred",
+    "source": ".temp/now2.png",
+    "box": [
+      690,
+      610,
+      775,
+      690
+    ],
+    "size": [
+      85,
+      80
+    ]
+  },
+  {
+    "file": "13_grid_now_offcentre.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid at the right edge, lamp + wall clutter",
+    "source": ".temp/grid_now.png",
+    "box": [
+      640,
+      130,
+      1180,
+      470
+    ],
+    "size": [
+      540,
+      340
+    ]
+  },
+  {
+    "file": "14_old_offcentre.png",
+    "cells": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid upper-left of a ~2x region",
+    "source": ".temp/mumu_20261205_223745.png",
+    "box": [
+      875,
+      320,
+      1080,
+      500
+    ],
+    "size": [
+      205,
+      180
+    ]
+  },
+  {
+    "file": "15_window_offcentre.png",
+    "cells": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        0,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid upper-left, window + lamp clutter",
+    "source": ".temp/detected_20261206_004316.png",
+    "box": [
+      150,
+      400,
+      520,
+      660
+    ],
+    "size": [
+      370,
+      260
+    ]
+  },
+  {
+    "file": "16_dim_offcentre.png",
+    "cells": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "tiny grid at the lower-right of a ~3x region",
+    "source": ".temp/now2.png",
+    "box": [
+      630,
+      580,
+      790,
+      720
+    ],
+    "size": [
+      160,
+      140
+    ]
+  },
+  {
+    "file": "17_edge_left.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid hugging the left edge",
+    "source": ".temp/grid_now.png",
+    "box": [
+      820,
+      220,
+      1060,
+      400
+    ],
+    "size": [
+      240,
+      180
+    ]
+  },
+  {
+    "file": "18_edge_right.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid hugging the right edge",
+    "source": ".temp/grid_now.png",
+    "box": [
+      700,
+      220,
+      965,
+      400
+    ],
+    "size": [
+      265,
+      180
+    ]
+  },
+  {
+    "file": "19_edge_top.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid hugging the top edge",
+    "source": ".temp/grid_now.png",
+    "box": [
+      790,
+      220,
+      1000,
+      470
+    ],
+    "size": [
+      210,
+      250
+    ]
+  },
+  {
+    "file": "20_edge_bottom.png",
+    "cells": [
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ]
+    ],
+    "tight": false,
+    "note": "grid hugging the bottom edge",
+    "source": ".temp/grid_now.png",
+    "box": [
+      790,
+      100,
+      1000,
+      355
+    ],
+    "size": [
+      210,
+      255
+    ]
+  },
+  {
+    "file": "21_no_grid.png",
+    "cells": null,
+    "tight": false,
+    "note": "negative sample: no 3x3 grid here, the reader must stay silent",
+    "source": ".temp\\roi_163_385_237x219.png",
+    "box": [
+      0,
+      0,
+      237,
+      219
+    ],
+    "size": [
+      237,
+      219
+    ]
+  }
+]

@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::{
-    algorithm::{self, Matrix},
+    algorithm::{self, Analyser, Matrix},
     capture::{self, Region, ScreenCapture, Target, WindowEntry},
 };
 
@@ -19,6 +19,7 @@ pub struct SenseApp {
     pub(crate) preview_image: Option<Arc<RenderImage>>,
     pub(crate) frame_size: (u32, u32),
     pub(crate) matrix: Option<Matrix>,
+    analyser: Option<Analyser>,
     pub(crate) status: SharedString,
     pub(crate) selection: Option<Bounds<Pixels>>,
     pub(crate) drag_from: Option<Point<Pixels>>,
@@ -35,6 +36,11 @@ pub struct SenseApp {
 
 impl SenseApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let analyser = match Analyser::load() {
+            Ok(analyser) => Some(analyser),
+            Err(_) => None,
+        };
+
         let mut app = Self {
             capture: None,
             target_label: "未连接".into(),
@@ -42,6 +48,7 @@ impl SenseApp {
             preview_image: None,
             frame_size: (0, 0),
             matrix: None,
+            analyser,
             status: "初始化…".into(),
             selection: None,
             drag_from: None,
@@ -171,12 +178,6 @@ impl SenseApp {
             cx.notify();
         }
 
-        if let Some(frame) = result.captured {
-            self.matrix = Some(algorithm::analyze(&frame));
-            self.status = format!("已采集 {} × {} · 已停止", frame.width, frame.height).into();
-            cx.notify();
-        }
-
         cx.on_next_frame(window, |this, window, cx| this.pump(window, cx));
     }
 
@@ -213,7 +214,7 @@ impl SenseApp {
             self.status = "框选太小，请重新拖拽".into();
         } else {
             self.selection = Some(rect);
-            self.status = match self.selected_region() {
+            self.status = match self.selected_region(self.frame_size) {
                 Some(region) => format!(
                     "范围 {} × {} px · 帧区块 {} × {}",
                     f32::from(rect.size.width) as i32,
@@ -235,7 +236,13 @@ impl SenseApp {
             return;
         };
 
-        let Some(region) = self.selected_region() else {
+        let Some(full) = capture.latest_full() else {
+            self.status = "还没有画面，稍后再试".into();
+            cx.notify();
+            return;
+        };
+
+        let Some(region) = self.selected_region((full.width, full.height)) else {
             self.status = if self.selection.is_some() {
                 "选区不在画面内".into()
             } else {
@@ -245,8 +252,31 @@ impl SenseApp {
             return;
         };
 
-        capture.request_capture(region);
-        self.status = "采集中…".into();
+        // 单次采集：从最近的整帧里裁出选区，直接交给识别算法
+        let crop = capture::crop_region(&full, region);
+        let size = format!("{} × {} px", crop.width, crop.height);
+
+        match self.analyser.as_ref() {
+            Some(analyser) => match analyser.read(&crop) {
+                Some(read) => {
+                    self.matrix = Some(algorithm::to_matrix(&read));
+                    self.status = format!(
+                        "识别完成 · 命中 {} / 9 · 置信度 {:.2} · {size}",
+                        read.filled, read.confidence
+                    )
+                    .into();
+                }
+                None => {
+                    self.matrix = None;
+                    self.status = format!("未识别到 3×3 数字格 · {size}").into();
+                }
+            },
+            None => {
+                self.matrix = None;
+                self.status = "算法模板库加载失败".into();
+            }
+        }
+
         cx.notify();
     }
 
@@ -262,11 +292,13 @@ impl SenseApp {
         point(position.x - origin.x, position.y - origin.y)
     }
 
-    /// 把界面上框选的矩形换算成帧像素区域。
-    pub(crate) fn selected_region(&self) -> Option<Region> {
+    /// 把界面上框选的矩形换算成 `frame_size` 尺寸下的像素区域。
+    ///
+    /// 注意要传目标帧的尺寸：预览帧是降采样过的，和全分辨率帧像素数不同。
+    pub(crate) fn selected_region(&self, frame_size: (u32, u32)) -> Option<Region> {
         let selection = self.selection?;
         let rect = self.image_rect.get();
-        let (frame_width, frame_height) = self.frame_size;
+        let (frame_width, frame_height) = frame_size;
         if frame_width == 0 || frame_height == 0 {
             return None;
         }

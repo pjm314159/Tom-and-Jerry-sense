@@ -1,7 +1,11 @@
 //! 屏幕采集：基于 windows-capture（Windows Graphics Capture）。
 //!
-//! 采集线程持续产出「预览帧」（降采样，供界面实时显示），
-//! 界面需要时提交一个「区域请求」，下一帧就会额外裁剪出全分辨率的区域帧。
+//! 采集线程持续产出两样东西：
+//! * 预览帧（降采样，供界面实时显示）；
+//! * 最近一帧的完整像素（供"开始采集"时在本地裁剪选区）。
+//!
+//! 之所以不用"请求下一帧再裁剪"的方式：WGC 只在窗口内容变化时才交付帧，
+//! 画面静止时会一直等不到帧，采集就卡住了。
 
 use std::{
     error::Error,
@@ -27,6 +31,7 @@ const PREVIEW_MAX_WIDTH: u32 = 640;
 const FRAME_INTERVAL: Duration = Duration::from_millis(60);
 
 /// 一帧 BGRA8 像素数据（与 WGC 交付、gpui 上传的字节序一致，无需通道转换）。
+#[derive(Clone)]
 pub struct FrameData {
     pub width: u32,
     pub height: u32,
@@ -42,25 +47,6 @@ pub struct Region {
     pub height: u32,
 }
 
-/// 采集线程与界面线程之间共享的状态。
-#[derive(Default)]
-pub struct Shared {
-    frame_size: (u32, u32),
-    preview: Option<FrameData>,
-    preview_version: u64,
-    captured: Option<FrameData>,
-    request: Option<Region>,
-    error: Option<String>,
-}
-
-#[derive(Default)]
-pub struct PollResult {
-    pub preview: Option<FrameData>,
-    pub version: u64,
-    pub captured: Option<FrameData>,
-    pub error: Option<String>,
-}
-
 /// 采集目标：整个屏幕，或某一个窗口（例如模拟器）。
 pub enum Target {
     Monitor,
@@ -73,6 +59,22 @@ pub struct WindowEntry {
     pub title: String,
     pub process: String,
     area: i64,
+}
+
+#[derive(Default)]
+struct Shared {
+    frame_size: (u32, u32),
+    preview: Option<FrameData>,
+    preview_version: u64,
+    full: Option<FrameData>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct PollResult {
+    pub preview: Option<FrameData>,
+    pub version: u64,
+    pub error: Option<String>,
 }
 
 /// 采集会话句柄。
@@ -116,18 +118,18 @@ impl ScreenCapture {
     }
 
     pub fn frame_size(&self) -> (u32, u32) {
-        self.shared.lock().map(|shared| shared.frame_size).unwrap_or_default()
+        self.shared
+            .lock()
+            .map(|shared| shared.frame_size)
+            .unwrap_or_default()
     }
 
-    /// 请求下一帧裁剪出指定区域（全分辨率）。
-    pub fn request_capture(&self, region: Region) {
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.request = Some(region);
-            shared.captured = None;
-        }
+    /// 取最近的完整帧（采集时在本地裁剪用）。
+    pub fn latest_full(&self) -> Option<FrameData> {
+        self.shared.lock().ok().and_then(|shared| shared.full.clone())
     }
 
-    /// 取回比 `seen` 更新的预览帧和（可选的）采集结果。
+    /// 取回比 `seen` 更新的预览帧。
     pub fn poll(&self, seen: u64) -> PollResult {
         let Ok(mut shared) = self.shared.lock() else {
             return PollResult::default();
@@ -142,8 +144,27 @@ impl ScreenCapture {
             result.preview = shared.preview.take();
             result.version = shared.preview_version;
         }
-        result.captured = shared.captured.take();
         result
+    }
+}
+
+/// 从整帧里裁出选区，得到一张可以直接送进识别算法的图。
+pub fn crop_region(frame: &FrameData, region: Region) -> FrameData {
+    let x0 = region.x.min(frame.width.saturating_sub(1));
+    let y0 = region.y.min(frame.height.saturating_sub(1));
+    let width = region.width.clamp(1, frame.width.saturating_sub(x0).max(1));
+    let height = region.height.clamp(1, frame.height.saturating_sub(y0).max(1));
+
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        let start = (((y0 + row) * frame.width + x0) * 4) as usize;
+        bgra.extend_from_slice(&frame.bgra[start..start + (width * 4) as usize]);
+    }
+
+    FrameData {
+        width,
+        height,
+        bgra,
     }
 }
 
@@ -240,30 +261,17 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
         frame: &mut Frame,
         _control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        let request = {
-            let Ok(mut shared) = self.shared.lock() else {
-                return Ok(());
-            };
-            shared.frame_size = (frame.width(), frame.height());
-            shared.request.take()
-        };
-
-        if let Some(region) = request {
-            let captured = crop(frame, region);
-            let Ok(mut shared) = self.shared.lock() else {
-                return Ok(());
-            };
-            match captured {
-                Ok(data) => shared.captured = Some(data),
-                Err(err) => shared.error = Some(err.to_string()),
-            }
+        let size = (frame.width(), frame.height());
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.frame_size = size;
         }
 
-        match preview(frame, &mut self.scratch) {
-            Ok(data) => {
+        match read_frame(frame, &mut self.scratch) {
+            Ok((preview, full)) => {
                 if let Ok(mut shared) = self.shared.lock() {
-                    shared.preview = Some(data);
+                    shared.preview = Some(preview);
                     shared.preview_version = shared.preview_version.wrapping_add(1);
+                    shared.full = Some(full);
                 }
             }
             Err(err) => {
@@ -284,57 +292,42 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
     }
 }
 
-fn crop(frame: &mut Frame, region: Region) -> Result<FrameData, Box<dyn Error + Send + Sync>> {
-    let buffer = frame.buffer_crop(
-        region.x,
-        region.y,
-        region.x + region.width,
-        region.y + region.height,
-    )?;
-    let (width, height) = (buffer.width(), buffer.height());
-    let mut scratch = Vec::new();
-    let bgra = buffer.as_nopadding_buffer(&mut scratch).to_vec();
-    Ok(FrameData {
-        width,
-        height,
-        bgra,
-    })
-}
-
-fn preview(
+/// 一次取帧管线同时产出完整帧与降采样预览（只做一次 GPU→CPU 拷贝）。
+fn read_frame(
     frame: &mut Frame,
     scratch: &mut Vec<u8>,
-) -> Result<FrameData, Box<dyn Error + Send + Sync>> {
+) -> Result<(FrameData, FrameData), Box<dyn Error + Send + Sync>> {
     let buffer = frame.buffer()?;
     let (width, height) = (buffer.width(), buffer.height());
     let source = buffer.as_nopadding_buffer(scratch);
 
+    let full = FrameData {
+        width,
+        height,
+        bgra: source.to_vec(),
+    };
+
     let target_width = width.min(PREVIEW_MAX_WIDTH).max(1);
     let target_height = ((height as f32 * target_width as f32 / width as f32).round() as u32).max(1);
-
-    if target_width == width && target_height == height {
-        return Ok(FrameData {
-            width,
-            height,
-            bgra: source.to_vec(),
-        });
-    }
 
     // 最近邻降采样：只为了界面预览，不值得上采样质量算法
     let mut bgra = Vec::with_capacity((target_width * target_height * 4) as usize);
     for row in 0..target_height {
-        let source_row = (row as f32 * height as f32 / target_height as f32) as u32;
-        let source_row = source_row.min(height - 1);
+        let source_row = ((row as f32 * height as f32 / target_height as f32) as u32).min(height - 1);
         for col in 0..target_width {
-            let source_col = ((col as f32 * width as f32 / target_width as f32) as u32).min(width - 1);
+            let source_col =
+                ((col as f32 * width as f32 / target_width as f32) as u32).min(width - 1);
             let index = ((source_row * width + source_col) * 4) as usize;
             bgra.extend_from_slice(&source[index..index + 4]);
         }
     }
 
-    Ok(FrameData {
-        width: target_width,
-        height: target_height,
-        bgra,
-    })
+    Ok((
+        FrameData {
+            width: target_width,
+            height: target_height,
+            bgra,
+        },
+        full,
+    ))
 }

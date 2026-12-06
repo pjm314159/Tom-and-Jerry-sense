@@ -5490,6 +5490,8 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "image",
+ "serde",
+ "serde_json",
  "windows-capture 2.0.1",
 ]
 

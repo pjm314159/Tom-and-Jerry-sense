@@ -3,15 +3,13 @@
 // 结构：
 //   app.rs       应用状态与行为
 //   capture.rs   屏幕采集（windows-capture）
-//   algorithm.rs 3 × 3 二值矩阵算法（当前为占位实现）
+//   grid.rs      3 × 3 数字格识别算法
+//   vision.rs    图像基础算子
 //   ui/          界面：标题栏 / 工具条 / 预览 / 矩阵
 
-mod algorithm;
-mod app;
-mod capture;
-mod ui;
-
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+
+use tom_and_jerry_sense::app;
 
 fn main() {
     Application::new().run(|cx: &mut App| {
