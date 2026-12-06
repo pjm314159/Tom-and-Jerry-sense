@@ -80,20 +80,26 @@ struct ManifestEntry {
     tight: Option<bool>,
 }
 
+/// 模板库文件头：`TJSBANK1` + 补丁数 + 每块长度 + 标签 + f32 数据（小端）。
+const BANK_MAGIC: &[u8; 8] = b"TJSBANK1";
+const PATCH_LEN: usize = PATCH_SIZE * PATCH_SIZE;
+
 impl GridReader {
-    /// 默认的样例目录（随程序分发）。
-    ///
-    /// 优先用 exe 同级的 `assets/examples`，这样把程序拷到别的机器也能跑；
-    /// 开发时编译期目录仍然有效。
+    /// 样例目录（仅开发用：`bench` 回归与导出模板库时读取）。
     pub fn default_examples() -> PathBuf {
-        let compiled = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/examples");
-        if compiled.is_dir() {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/examples")
+    }
+
+    /// 运行时用的模板库文件：优先 exe 同级，其次编译期目录。
+    pub fn default_bank() -> PathBuf {
+        let compiled = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates.bin");
+        if compiled.is_file() {
             return compiled;
         }
 
         if let Ok(exe) = std::env::current_exe()
-            && let Some(bundled) = exe.parent().map(|root| root.join("assets/examples"))
-            && bundled.is_dir()
+            && let Some(bundled) = exe.parent().map(|root| root.join("assets/templates.bin"))
+            && bundled.is_file()
         {
             return bundled;
         }
@@ -101,11 +107,72 @@ impl GridReader {
         compiled
     }
 
+    /// 读预计算好的模板库（正式运行时用，不需要解码图片）。
+    pub fn from_default_bank() -> Result<Self, String> {
+        let path = Self::default_bank();
+        let bytes = fs::read(&path)
+            .map_err(|err| format!("读取模板库失败（{}）：{err}", path.display()))?;
+        Self::from_bytes(&bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let header = 16;
+        if bytes.len() < header || &bytes[..8] != BANK_MAGIC {
+            return Err("不是有效的模板库文件".into());
+        }
+
+        let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        if len != PATCH_LEN {
+            return Err(format!("模板库补丁尺寸不符：{len} != {PATCH_LEN}"));
+        }
+
+        let expected = header + count + count * len * 4;
+        if bytes.len() != expected {
+            return Err(format!(
+                "模板库文件长度不符：{} != {expected}",
+                bytes.len()
+            ));
+        }
+
+        let labels = bytes[header..header + count].to_vec();
+        let data = &bytes[header + count..];
+        let patches = data
+            .chunks_exact(len * 4)
+            .map(|patch| {
+                let (values, _) = patch.as_chunks::<4>();
+                values
+                    .iter()
+                    .map(|value| f32::from_le_bytes(*value))
+                    .collect()
+            })
+            .collect();
+
+        Ok(Self { patches, labels })
+    }
+
+    /// 序列化成模板库文件（`bench --export` 用）。
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let count = self.patches.len();
+        let mut out = Vec::with_capacity(16 + count + count * PATCH_LEN * 4);
+        out.extend_from_slice(BANK_MAGIC);
+        out.extend_from_slice(&(count as u32).to_le_bytes());
+        out.extend_from_slice(&(PATCH_LEN as u32).to_le_bytes());
+        out.extend_from_slice(&self.labels);
+        for patch in &self.patches {
+            debug_assert_eq!(patch.len(), PATCH_LEN);
+            for value in patch {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        out
+    }
+
     pub fn from_default_examples() -> Result<Self, String> {
         Self::from_examples(Self::default_examples())
     }
 
-    /// 用 `examples/` 里标注为 tight 的图构建模板库。
+    /// 开发用：从 `examples/` 里标注为 tight 的图构建模板库。
     pub fn from_examples(directory: impl AsRef<Path>) -> Result<Self, String> {
         let root = directory.as_ref();
         let manifest = fs::read_to_string(root.join("manifest.json"))

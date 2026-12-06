@@ -20,7 +20,7 @@ Rust + [gpui](https://www.gpui.rs/) + [windows-capture](https://crates.io/crates
 
 ## 使用
 
-1. 下载 Release 的 zip 并解压。**`tom-and-jerry-sense.exe` 必须和 `assets/` 目录放在一起**（模板库在 `assets/examples`）。
+1. 下载 Release 的 zip 并解压。**`tom-and-jerry-sense.exe` 必须和 `assets/templates.bin` 放在一起**（模板库文件，运行时只读它）。
 2. 双击 `tom-and-jerry-sense.exe`。
 3. 看状态栏是否显示「已连接 · <窗口名>」。不对就点「选窗口」手动选。
 4. 点「选定范围」，在预览区按住左键拖出一个框，把 3×3 数字格框进去（四周留一点余量即可）。
@@ -33,7 +33,7 @@ Rust + [gpui](https://www.gpui.rs/) + [windows-capture](https://crates.io/crates
 cargo build --release
 ```
 
-产物是 `target/release/tom-and-jerry-sense.exe`，运行时同级需要有 `assets/examples`。
+产物是 `target/release/tom-and-jerry-sense.exe`，运行时同级需要有 `assets/templates.bin`。
 
 ## 识别算法
 
@@ -44,12 +44,14 @@ cargo build --release
 3. **晶格拟合**：用候选中心拟合 3×3 晶格，自行决定位置与间距，至少命中 6 格。
 4. **补格**：漏掉的格子用「比背景更暗」的响应在预测位置再找一次。
 
-模板库由 `assets/examples` 里标注 `tight: true` 的 5 张图构建：每张按九宫格切 9 个补丁，再做 8 个变体（原图、上下左右平移、模糊、0.6×/1.5× 缩放），共 360 个补丁。
+模板库由 `assets/examples` 里标注 `tight: true` 的 5 张图构建：每张按九宫格切 9 个补丁，再做 8 个变体（原图、上下左右平移、模糊、0.6×/1.5× 缩放），共 360 个补丁。这份模板库在开发期算好后存成 `assets/templates.bin`，正式程序启动时直接读它，不解码图片。
 
 ## 开发
 
 - 算法回归：`cargo run --release --bin bench`
   拿 `assets/examples/manifest.json` 的 19 张样例校验识别结果，当前基线：整格 18/18、单格 162/162、负样本无误报。
+- 重新生成模板库：`cargo run --release --bin bench -- --export`
+  改了 `assets/examples` 里的样例后必须重新导出 `assets/templates.bin`，否则正式程序用的还是旧模板。
 - 覆盖自动窗口匹配：`SENSE_TARGET=窗口关键字`（例如 `SENSE_TARGET=GridProbe`）。
 - 性能：识别跑在独立工作线程，界面线程只派发任务与取回结果；`vision` 的逐像素算子按行用 rayon 并行；release profile 开了 thin LTO、单 codegen unit、strip。
 
@@ -64,7 +66,8 @@ src/grid.rs        3×3 数字格识别
 src/vision.rs      图像基础算子（Lab、形态学、高斯、连通域、重采样）
 src/ui/            界面：标题栏 / 工具条 / 预览 / 矩阵 / 窗口选择
 src/bin/bench.rs   开发用算法回归工具（控制台）
-assets/examples/   模板样例与回归标注（运行时必需）
+assets/templates.bin  预计算模板库（运行时必需）
+assets/examples/      模板样例与回归标注（仅开发用）
 ```
 
 ## 已知限制

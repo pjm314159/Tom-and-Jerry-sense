@@ -10,9 +10,9 @@ pub struct Analyser {
 }
 
 impl Analyser {
-    /// 用 `assets/examples` 里的模板样例构建识别器。
+    /// 读预计算好的模板库（`assets/templates.bin`，由 `bench --export` 生成）。
     pub fn load() -> Result<Self, String> {
-        GridReader::from_default_examples().map(|reader| Self { reader })
+        GridReader::from_default_bank().map(|reader| Self { reader })
     }
 
     pub fn bank_size(&self) -> (usize, usize) {

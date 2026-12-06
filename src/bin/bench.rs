@@ -32,6 +32,32 @@ fn main() {
         started.elapsed()
     );
 
+    // `bench --export`：把算好的模板库写成 assets/templates.bin，供正式程序直接读取
+    if std::env::args().any(|arg| arg == "--export") {
+        let path = root.parent().unwrap_or(&root).join("templates.bin");
+        let bytes = reader.to_bytes();
+        fs::write(&path, &bytes).unwrap_or_else(|err| {
+            eprintln!("写入 {} 失败: {err}", path.display());
+            std::process::exit(1);
+        });
+        println!(
+            "已导出 {}（{bank} 个补丁，{} 字节）",
+            path.display(),
+            bytes.len()
+        );
+    }
+
+    // 运行时读的就是这份文件，顺便校验它能加载、规模一致
+    match GridReader::from_default_bank() {
+        Ok(loaded) => {
+            let (loaded_bank, loaded_ones) = loaded.bank_size();
+            if (loaded_bank, loaded_ones) != (bank, ones) {
+                println!("警告: assets/templates.bin 与样例算出的模板库不一致（{loaded_bank}/{loaded_ones}），请重新 --export");
+            }
+        }
+        Err(err) => println!("提示: 还没有可用的 assets/templates.bin（{err}），运行 `bench --export` 生成"),
+    }
+
     let manifest = fs::read_to_string(Path::new(&root).join("manifest.json")).unwrap();
     let entries: Vec<Entry> = serde_json::from_str(&manifest).unwrap();
 

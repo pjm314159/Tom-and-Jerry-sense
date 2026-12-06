@@ -1,6 +1,6 @@
 [package]
 name = "tom-and-jerry-sense"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [[bin]]
@@ -8,16 +8,20 @@ name = "tom-and-jerry-sense"
 path = "src/main.rs"
 
 [dependencies]
-gpui-ce = "0.3.0"
+gpui-ce = { version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
 gpui_ce_platform = "0.3.0"
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
 rayon = "1.10"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 windows-capture = "2.0.1"
 
 [profile.release]
+# 识别是逐像素热循环，宁可多花编译时间换运行时性能
 opt-level = 3
-lto = "thin"
+# fat LTO：全程序跨 crate 内联，体积也最小（编译更慢，release 不在乎）
+lto = "fat"
+# 单个 codegen unit：向量化与内联决策更彻底
 codegen-units = 1
+# 去掉符号表（GUI 程序不需要调试符号）
 strip = true

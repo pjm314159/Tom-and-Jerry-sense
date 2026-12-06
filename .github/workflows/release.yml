@@ -30,10 +30,10 @@ jobs:
         shell: pwsh
         run: |
           $stage = "dist/tom-and-jerry-sense"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/assets" | Out-Null
           Copy-Item "target/release/tom-and-jerry-sense.exe" $stage
-          # 模板库在运行时从 exe 同级的 assets/examples 读取，必须一起打包
-          Copy-Item -Recurse "assets" $stage
+          # 运行时只读这一份预计算模板库；assets/examples 仅开发用，不打包
+          Copy-Item "assets/templates.bin" "$stage/assets"
           $zip = "tom-and-jerry-sense-${{ github.ref_name }}-windows-x64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
           Write-Output "packaged $zip"
