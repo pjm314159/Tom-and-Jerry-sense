@@ -6,12 +6,8 @@ use crate::{app::SenseApp, ui::theme};
 
 pub fn render(app: &mut SenseApp, cx: &mut Context<SenseApp>) -> impl IntoElement {
     let has_selection = app.selection.is_some();
-    let range = match app.selection {
-        Some(rect) => format!(
-            "{} × {}",
-            f32::from(rect.size.width) as i32,
-            f32::from(rect.size.height) as i32
-        ),
+    let range = match app.selected_region(app.source_size()) {
+        Some(region) => format!("{} × {}", region.width, region.height),
         None => "未选定".to_string(),
     };
 
@@ -23,9 +19,13 @@ pub fn render(app: &mut SenseApp, cx: &mut Context<SenseApp>) -> impl IntoElemen
         .child(button("btn-select", "选定范围", false, cx, |this, cx| {
             this.begin_select(cx)
         }))
-        .child(button("btn-capture", "开始采集", true, cx, |this, cx| {
-            this.start_capture(cx)
-        }))
+        .child(button(
+            "btn-capture",
+            if app.scanning { "停止" } else { "开始采集" },
+            true,
+            cx,
+            |this, cx| this.start_capture(cx),
+        ))
         .child(button("btn-clear", "清空", false, cx, |this, cx| this.clear(cx)))
         .child(button("btn-window", "选窗口", false, cx, |this, cx| {
             this.open_window_picker(cx)

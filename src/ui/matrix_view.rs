@@ -29,7 +29,9 @@ pub fn render(app: &SenseApp) -> impl IntoElement {
         )
         .child(div().flex_1())
         .child(div().text_xs().text_color(rgb(theme::TEXT_FAINT)).child(
-            if matrix.is_some() {
+            if app.scanning {
+                "查找中…"
+            } else if matrix.is_some() {
                 "亮 = 1 · 暗 = 0"
             } else {
                 "未采集"

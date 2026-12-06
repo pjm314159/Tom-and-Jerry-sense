@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 use gpui::{
-    Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage,
-    SharedString, Window, point, px, size,
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    RenderImage, SharedString, Window, point, px, size,
 };
 
 use crate::{
@@ -17,11 +17,16 @@ pub struct SenseApp {
     pub(crate) target_label: SharedString,
     pub(crate) window_picker: Option<Vec<WindowEntry>>,
     pub(crate) preview_image: Option<Arc<RenderImage>>,
+    /// 采集成功时定格的那一帧画面
+    pub(crate) frozen_image: Option<Arc<RenderImage>>,
     pub(crate) frame_size: (u32, u32),
     pub(crate) matrix: Option<Matrix>,
+    /// 是否正在自动查找（持续识别）
+    pub(crate) scanning: bool,
     analyser: Option<Analyser>,
     pub(crate) status: SharedString,
-    pub(crate) selection: Option<Bounds<Pixels>>,
+    /// 选区：相对采集画面的比例，窗口缩放时跟着画面一起缩。
+    pub(crate) selection: Option<Selection>,
     pub(crate) drag_from: Option<Point<Pixels>>,
     pub(crate) drag_to: Option<Point<Pixels>>,
     /// 预览 canvas 的窗口坐标，用于把鼠标位置换算成局部坐标。
@@ -29,6 +34,8 @@ pub struct SenseApp {
     /// 画面在 canvas 内的显示矩形（canvas 局部坐标），用于帧像素换算。
     pub(crate) image_rect: Rc<Cell<Bounds<Pixels>>>,
     seen_version: u64,
+    seen_full: u64,
+    scan_started: Option<Instant>,
     pumping: bool,
     /// 连接目标后等待第一帧的计时，用于提示「该窗口没有画面」
     connected_at: Option<Instant>,
@@ -46,8 +53,10 @@ impl SenseApp {
             target_label: "未连接".into(),
             window_picker: None,
             preview_image: None,
+            frozen_image: None,
             frame_size: (0, 0),
             matrix: None,
+            scanning: false,
             analyser,
             status: "初始化…".into(),
             selection: None,
@@ -62,6 +71,8 @@ impl SenseApp {
                 size: size(px(0.), px(0.)),
             })),
             seen_version: 0,
+            seen_full: 0,
+            scan_started: None,
             pumping: false,
             connected_at: None,
         };
@@ -90,12 +101,16 @@ impl SenseApp {
 
         self.pumping = false;
         self.preview_image = None;
+        self.frozen_image = None;
+        self.scanning = false;
+        self.scan_started = None;
         self.frame_size = (0, 0);
         self.selection = None;
         self.drag_from = None;
         self.drag_to = None;
         self.matrix = None;
         self.seen_version = 0;
+        self.seen_full = 0;
 
         match ScreenCapture::start(target) {
             Ok(capture) => {
@@ -141,7 +156,9 @@ impl SenseApp {
 
     /// 每帧拉取一次采集结果（保证窗口持续刷新实时画面）。
     pub fn ensure_pumping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pumping || self.capture.is_none() {
+        // 采集到画面后定格，不再需要刷新
+        if self.pumping || self.capture.is_none() || (self.frozen_image.is_some() && !self.scanning)
+        {
             return;
         }
         self.pumping = true;
@@ -149,12 +166,15 @@ impl SenseApp {
     }
 
     fn pump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(capture) = &self.capture else {
+        if self.capture.is_none() {
             self.pumping = false;
             return;
-        };
+        }
 
-        let result = capture.poll(self.seen_version);
+        let result = match self.capture.as_ref() {
+            Some(capture) => capture.poll(self.seen_version),
+            None => return,
+        };
 
         if let Some(error) = result.error {
             self.status = format!("采集异常：{error}").into();
@@ -178,17 +198,70 @@ impl SenseApp {
             cx.notify();
         }
 
+        if self.scanning {
+            self.scan_once(cx);
+        }
+
         cx.on_next_frame(window, |this, window, cx| this.pump(window, cx));
+    }
+
+    /// 自动识别一轮：有新帧就裁出选区跑一次算法，识别到就定格并停止。
+    fn scan_once(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self
+            .capture
+            .as_ref()
+            .and_then(|capture| capture.full_snapshot(self.seen_full));
+
+        if let Some((version, full)) = snapshot {
+            self.seen_full = version;
+
+            if let Some(region) = self.selected_region((full.width, full.height)) {
+                let crop = capture::crop_region(&full, region);
+                if let Some(read) = self.analyser.as_ref().and_then(|a| a.read(&crop)) {
+                    self.matrix = Some(algorithm::to_matrix(&read));
+                    // 定格显示"采集到的这一帧"
+                    self.frozen_image = crate::ui::preview::to_render_image(&full);
+                    self.scanning = false;
+                    self.scan_started = None;
+                    self.status = format!(
+                        "已采集并停止 · 命中 {} / 9 · 置信度 {:.2}",
+                        read.filled, read.confidence
+                    )
+                    .into();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        // 一直找不到就超时，避免无限空转
+        if self
+            .scan_started
+            .is_some_and(|started| started.elapsed() > Duration::from_secs(15))
+        {
+            self.scanning = false;
+            self.scan_started = None;
+            self.status = "15 秒内没找到 3×3 数字格，已停止".into();
+            cx.notify();
+        }
     }
 
     pub fn begin_select(&mut self, cx: &mut Context<Self>) {
         self.drag_from = None;
         self.drag_to = None;
+        // 重新框选时解除定格，回到实时画面
+        self.frozen_image = None;
+        self.scanning = false;
+        self.scan_started = None;
+        self.pumping = false;
         self.status = "在预览区按住左键拖拽框选".into();
         cx.notify();
     }
 
     pub fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
         let position = self.to_local(event.position);
         self.drag_from = Some(position);
         self.drag_to = Some(position);
@@ -213,76 +286,68 @@ impl SenseApp {
         if f32::from(rect.size.width) < 6. || f32::from(rect.size.height) < 6. {
             self.status = "框选太小，请重新拖拽".into();
         } else {
-            self.selection = Some(rect);
-            self.status = match self.selected_region(self.frame_size) {
-                Some(region) => format!(
-                    "范围 {} × {} px · 帧区块 {} × {}",
-                    f32::from(rect.size.width) as i32,
-                    f32::from(rect.size.height) as i32,
-                    region.width,
-                    region.height
-                )
-                .into(),
-                None => "选区不在画面内".into(),
-            };
+            // 存成相对画面的比例，窗口缩放时选区跟着画面一起缩，不会漂
+            match Selection::from_local(rect, self.image_rect.get()) {
+                Some(selection) => {
+                    self.selection = Some(selection);
+                    self.status = match self.selected_region(self.source_size()) {
+                        Some(region) => {
+                            format!("范围 {} × {} px（采集像素）", region.width, region.height)
+                                .into()
+                        }
+                        None => "选区不在画面内".into(),
+                    };
+                }
+                None => self.status = "选区不在画面内".into(),
+            }
         }
         cx.notify();
     }
 
+    /// 开始 / 停止自动识别采集。
     pub fn start_capture(&mut self, cx: &mut Context<Self>) {
-        let Some(capture) = &self.capture else {
+        if self.scanning {
+            self.scanning = false;
+            self.scan_started = None;
+            self.status = "已停止查找".into();
+            cx.notify();
+            return;
+        }
+
+        if self.capture.is_none() {
             self.status = "采集未启动".into();
             cx.notify();
             return;
-        };
-
-        let Some(full) = capture.latest_full() else {
-            self.status = "还没有画面，稍后再试".into();
+        }
+        if self.analyser.is_none() {
+            self.status = "算法模板库加载失败".into();
             cx.notify();
             return;
-        };
-
-        let Some(region) = self.selected_region((full.width, full.height)) else {
-            self.status = if self.selection.is_some() {
-                "选区不在画面内".into()
-            } else {
-                "请先框选采集范围".into()
-            };
+        }
+        if self.selection.is_none() {
+            self.status = "请先框选采集范围".into();
             cx.notify();
             return;
-        };
-
-        // 单次采集：从最近的整帧里裁出选区，直接交给识别算法
-        let crop = capture::crop_region(&full, region);
-        let size = format!("{} × {} px", crop.width, crop.height);
-
-        match self.analyser.as_ref() {
-            Some(analyser) => match analyser.read(&crop) {
-                Some(read) => {
-                    self.matrix = Some(algorithm::to_matrix(&read));
-                    self.status = format!(
-                        "识别完成 · 命中 {} / 9 · 置信度 {:.2} · {size}",
-                        read.filled, read.confidence
-                    )
-                    .into();
-                }
-                None => {
-                    self.matrix = None;
-                    self.status = format!("未识别到 3×3 数字格 · {size}").into();
-                }
-            },
-            None => {
-                self.matrix = None;
-                self.status = "算法模板库加载失败".into();
-            }
         }
 
+        // 进入自动查找：每来一帧识别一次，识别到就定格并停止
+        self.frozen_image = None;
+        self.matrix = None;
+        self.scanning = true;
+        self.scan_started = Some(Instant::now());
+        self.seen_full = 0;
+        self.pumping = false;
+        self.status = "查找中 · 自动识别 3×3，识别到立即停止".into();
         cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.selection = None;
         self.matrix = None;
+        self.frozen_image = None;
+        self.scanning = false;
+        self.scan_started = None;
+        self.pumping = false;
         self.status = "已清空".into();
         cx.notify();
     }
@@ -292,20 +357,39 @@ impl SenseApp {
         point(position.x - origin.x, position.y - origin.y)
     }
 
-    /// 把界面上框选的矩形换算成 `frame_size` 尺寸下的像素区域。
+    /// 采集源的原始帧尺寸（预览帧是降采样过的，尺寸不同）。
+    pub(crate) fn source_size(&self) -> (u32, u32) {
+        match self.capture.as_ref().map(ScreenCapture::frame_size) {
+            Some(size) if size.0 > 0 && size.1 > 0 => size,
+            _ => self.frame_size,
+        }
+    }
+
+    /// 把选区换算成 `frame_size` 尺寸下的像素区域。
     ///
     /// 注意要传目标帧的尺寸：预览帧是降采样过的，和全分辨率帧像素数不同。
     pub(crate) fn selected_region(&self, frame_size: (u32, u32)) -> Option<Region> {
-        let selection = self.selection?;
-        let rect = self.image_rect.get();
-        let (frame_width, frame_height) = frame_size;
-        if frame_width == 0 || frame_height == 0 {
-            return None;
-        }
+        self.selection?.to_region(frame_size)
+    }
+}
 
-        let rect_width = f32::from(rect.size.width);
-        let rect_height = f32::from(rect.size.height);
-        if rect_width <= 1. || rect_height <= 1. {
+/// 选区：以「相对采集画面的比例」保存（0..1，左上角原点）。
+///
+/// 存比例而不是界面像素，窗口缩放 / 预览区尺寸变化时，选区仍框住同一块画面。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Selection {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl Selection {
+    /// 画布局部坐标的矩形 → 相对画面的比例。
+    pub(crate) fn from_local(rect: Bounds<Pixels>, image: Bounds<Pixels>) -> Option<Self> {
+        let width = f32::from(image.size.width);
+        let height = f32::from(image.size.height);
+        if width <= 1. || height <= 1. {
             return None;
         }
 
@@ -313,33 +397,62 @@ impl SenseApp {
             ((value - f32::from(origin)) / extent).clamp(0., 1.)
         };
 
-        let x0 = to_ratio(f32::from(selection.origin.x), rect.origin.x, rect_width);
-        let y0 = to_ratio(f32::from(selection.origin.y), rect.origin.y, rect_height);
-        let x1 = to_ratio(
-            f32::from(selection.origin.x) + f32::from(selection.size.width),
-            rect.origin.x,
-            rect_width,
-        );
-        let y1 = to_ratio(
-            f32::from(selection.origin.y) + f32::from(selection.size.height),
-            rect.origin.y,
-            rect_height,
-        );
+        let left = f32::from(rect.origin.x);
+        let top = f32::from(rect.origin.y);
+        let x0 = to_ratio(left, image.origin.x, width);
+        let y0 = to_ratio(top, image.origin.y, height);
+        let x1 = to_ratio(left + f32::from(rect.size.width), image.origin.x, width);
+        let y1 = to_ratio(top + f32::from(rect.size.height), image.origin.y, height);
 
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
 
-        let x = (x0 * frame_width as f32) as u32;
-        let y = (y0 * frame_height as f32) as u32;
-        let right = (x1 * frame_width as f32) as u32;
-        let bottom = (y1 * frame_height as f32) as u32;
+        Some(Self { x0, y0, x1, y1 })
+    }
+
+    /// 换算成 `image`（画布局部坐标）内的矩形，用于绘制。
+    pub(crate) fn to_bounds(self, image: Bounds<Pixels>) -> Bounds<Pixels> {
+        let origin_x = f32::from(image.origin.x);
+        let origin_y = f32::from(image.origin.y);
+        let width = f32::from(image.size.width);
+        let height = f32::from(image.size.height);
+
+        let left = origin_x + self.x0 * width;
+        let top = origin_y + self.y0 * height;
+        let right = origin_x + self.x1 * width;
+        let bottom = origin_y + self.y1 * height;
+
+        Bounds {
+            origin: point(px(left), px(top)),
+            size: size(px((right - left).max(0.)), px((bottom - top).max(0.))),
+        }
+    }
+
+    /// 换算成 `frame_size` 尺寸下的像素区域，用于裁剪识别。
+    pub(crate) fn to_region(self, frame_size: (u32, u32)) -> Option<Region> {
+        let (frame_width, frame_height) = frame_size;
+        if frame_width == 0 || frame_height == 0 {
+            return None;
+        }
+
+        let x = (self.x0 * frame_width as f32) as u32;
+        let y = (self.y0 * frame_height as f32) as u32;
+        let right = (self.x1 * frame_width as f32) as u32;
+        let bottom = (self.y1 * frame_height as f32) as u32;
+
+        if right <= x || bottom <= y {
+            return None;
+        }
+
+        let x = x.min(frame_width - 1);
+        let y = y.min(frame_height - 1);
 
         Some(Region {
-            x: x.min(frame_width - 1),
-            y: y.min(frame_height - 1),
-            width: right.saturating_sub(x).max(1).min(frame_width - x),
-            height: bottom.saturating_sub(y).max(1).min(frame_height - y),
+            x,
+            y,
+            width: (right - x).max(1).min(frame_width - x),
+            height: (bottom - y).max(1).min(frame_height - y),
         })
     }
 }

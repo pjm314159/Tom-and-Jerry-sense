@@ -7,6 +7,9 @@
 //   vision.rs    图像基础算子
 //   ui/          界面：标题栏 / 工具条 / 预览 / 矩阵
 
+// 纯 GUI 程序：不创建控制台窗口
+#![windows_subsystem = "windows"]
+
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 use tom_and_jerry_sense::app;

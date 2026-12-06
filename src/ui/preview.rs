@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::{
-    app::{SenseApp, clamp_to, rect_between},
+    app::{Selection, SenseApp, clamp_to, rect_between},
     capture::FrameData,
     ui::theme,
 };
@@ -25,14 +25,15 @@ pub fn to_render_image(frame: &FrameData) -> Option<Arc<RenderImage>> {
 pub fn render(app: &mut SenseApp, cx: &mut Context<SenseApp>) -> impl IntoElement {
     let canvas_bounds = app.canvas_bounds.clone();
     let image_rect = app.image_rect.clone();
-    let image = app.preview_image.clone();
+    // 采集成功后显示定格的那一帧，否则显示实时画面
+    let image = app.frozen_image.clone().or_else(|| app.preview_image.clone());
     let frame_size = app.frame_size;
     let selection = app.selection;
     let dragging = match (app.drag_from, app.drag_to) {
         (Some(from), Some(to)) => Some(rect_between(from, to)),
         _ => None,
     };
-    let hint = hint(app.preview_image.is_some(), selection.is_some());
+    let hint = hint(image.is_some(), selection.is_some());
 
     div()
         .flex_1()
@@ -103,7 +104,7 @@ fn paint(
     bounds: Bounds<Pixels>,
     image: Option<Arc<RenderImage>>,
     frame_size: (u32, u32),
-    selection: Option<Bounds<Pixels>>,
+    selection: Option<Selection>,
     dragging: Option<Bounds<Pixels>>,
     image_rect: Rc<Cell<Bounds<Pixels>>>,
 ) {
@@ -122,13 +123,15 @@ fn paint(
     }
 
     if let Some(selection) = selection {
+        // 按当帧的显示矩形换算，窗口缩放后选区仍框住同一块画面
+        let placed = selection.to_bounds(local);
         let rect = clamp_to(
             Bounds {
                 origin: point(
-                    bounds.origin.x + selection.origin.x,
-                    bounds.origin.y + selection.origin.y,
+                    bounds.origin.x + placed.origin.x,
+                    bounds.origin.y + placed.origin.y,
                 ),
-                size: selection.size,
+                size: placed.size,
             },
             bounds,
         );

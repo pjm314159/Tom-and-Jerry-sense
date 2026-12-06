@@ -67,6 +67,7 @@ struct Shared {
     preview: Option<FrameData>,
     preview_version: u64,
     full: Option<FrameData>,
+    full_version: u64,
     error: Option<String>,
 }
 
@@ -127,6 +128,16 @@ impl ScreenCapture {
     /// 取最近的完整帧（采集时在本地裁剪用）。
     pub fn latest_full(&self) -> Option<FrameData> {
         self.shared.lock().ok().and_then(|shared| shared.full.clone())
+    }
+
+    /// 只在有新帧时返回完整帧，避免重复拷贝（自动识别按帧触发）。
+    pub fn full_snapshot(&self, seen: u64) -> Option<(u64, FrameData)> {
+        let shared = self.shared.lock().ok()?;
+        if shared.full_version == seen {
+            return None;
+        }
+        let full = shared.full.clone()?;
+        Some((shared.full_version, full))
     }
 
     /// 取回比 `seen` 更新的预览帧。
@@ -272,6 +283,7 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
                     shared.preview = Some(preview);
                     shared.preview_version = shared.preview_version.wrapping_add(1);
                     shared.full = Some(full);
+                    shared.full_version = shared.full_version.wrapping_add(1);
                 }
             }
             Err(err) => {
