@@ -1,6 +1,15 @@
 //! 应用状态与行为（不含界面细节）。
 
-use std::{cell::Cell, rc::Rc, sync::Arc, time::{Duration, Instant}};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
 
 use gpui::{
     Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
@@ -9,8 +18,23 @@ use gpui::{
 
 use crate::{
     algorithm::{self, Analyser, Matrix},
-    capture::{self, Region, ScreenCapture, Target, WindowEntry},
+    capture::{self, FrameData, Region, ScreenCapture, Target, WindowEntry},
+    grid::GridRead,
 };
+
+/// 交给识别线程的一次任务：裁出选区、跑一次算法。
+struct ScanJob {
+    generation: u64,
+    frame: Arc<FrameData>,
+    region: Region,
+}
+
+/// 识别线程交回的结果。
+struct ScanOutcome {
+    generation: u64,
+    frame: Arc<FrameData>,
+    read: Option<GridRead>,
+}
 
 pub struct SenseApp {
     pub(crate) capture: Option<ScreenCapture>,
@@ -23,7 +47,13 @@ pub struct SenseApp {
     pub(crate) matrix: Option<Matrix>,
     /// 是否正在自动查找（持续识别）
     pub(crate) scanning: bool,
-    analyser: Option<Analyser>,
+    analyser: Option<Arc<Analyser>>,
+    /// 识别线程：界面只负责派发任务与取回结果，算法不占用 UI 线程
+    scan_jobs: Option<mpsc::Sender<ScanJob>>,
+    scan_results: Arc<Mutex<Option<ScanOutcome>>>,
+    scan_busy: Arc<AtomicBool>,
+    /// 每次开始 / 停止查找都会递增，用来丢弃过期的识别结果
+    scan_generation: u64,
     pub(crate) status: SharedString,
     /// 选区：相对采集画面的比例，窗口缩放时跟着画面一起缩。
     pub(crate) selection: Option<Selection>,
@@ -44,9 +74,35 @@ pub struct SenseApp {
 impl SenseApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let analyser = match Analyser::load() {
-            Ok(analyser) => Some(analyser),
+            Ok(analyser) => Some(Arc::new(analyser)),
             Err(_) => None,
         };
+
+        // 识别线程：一次只处理一帧，界面线程每帧检查结果
+        let scan_results = Arc::new(Mutex::new(None));
+        let scan_busy = Arc::new(AtomicBool::new(false));
+        let (jobs, queue) = mpsc::channel::<ScanJob>();
+        {
+            let analyser = analyser.clone();
+            let results = scan_results.clone();
+            let busy = scan_busy.clone();
+            std::thread::spawn(move || {
+                while let Ok(job) = queue.recv() {
+                    let read = analyser.as_ref().and_then(|analyser| {
+                        let crop = capture::crop_region(&job.frame, job.region);
+                        analyser.read(&crop)
+                    });
+                    if let Ok(mut slot) = results.lock() {
+                        *slot = Some(ScanOutcome {
+                            generation: job.generation,
+                            frame: job.frame,
+                            read,
+                        });
+                    }
+                    busy.store(false, Ordering::SeqCst);
+                }
+            });
+        }
 
         let mut app = Self {
             capture: None,
@@ -58,6 +114,10 @@ impl SenseApp {
             matrix: None,
             scanning: false,
             analyser,
+            scan_jobs: Some(jobs),
+            scan_results,
+            scan_busy,
+            scan_generation: 0,
             status: "初始化…".into(),
             selection: None,
             drag_from: None,
@@ -102,8 +162,7 @@ impl SenseApp {
         self.pumping = false;
         self.preview_image = None;
         self.frozen_image = None;
-        self.scanning = false;
-        self.scan_started = None;
+        self.stop_scanning();
         self.frame_size = (0, 0);
         self.selection = None;
         self.drag_from = None;
@@ -199,51 +258,94 @@ impl SenseApp {
         }
 
         if self.scanning {
-            self.scan_once(cx);
+            self.collect_scan(cx);
+            self.submit_scan();
+            self.check_scan_timeout(cx);
         }
 
         cx.on_next_frame(window, |this, window, cx| this.pump(window, cx));
     }
 
-    /// 自动识别一轮：有新帧就裁出选区跑一次算法，识别到就定格并停止。
-    fn scan_once(&mut self, cx: &mut Context<Self>) {
+    /// 取回识别线程的结果：命中就定格那一帧并停止查找。
+    fn collect_scan(&mut self, cx: &mut Context<Self>) {
+        let outcome = self
+            .scan_results
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+
+        let Some(outcome) = outcome else {
+            return;
+        };
+        // 过期结果（期间换过目标 / 重新框选 / 手动停止）直接丢弃
+        if outcome.generation != self.scan_generation {
+            return;
+        }
+
+        if let Some(read) = outcome.read {
+            self.matrix = Some(algorithm::to_matrix(&read));
+            // 定格显示"采集到的这一帧"
+            self.frozen_image = crate::ui::preview::to_render_image(&outcome.frame);
+            self.stop_scanning();
+            self.status = format!(
+                "已采集并停止 · 命中 {} / 9 · 置信度 {:.2}",
+                read.filled, read.confidence
+            )
+            .into();
+            cx.notify();
+        }
+    }
+
+    /// 有新帧且识别线程空闲时，派发一次识别（识别慢就自然跳帧）。
+    fn submit_scan(&mut self) {
+        if self.scan_busy.load(Ordering::SeqCst) {
+            return;
+        }
+
         let snapshot = self
             .capture
             .as_ref()
             .and_then(|capture| capture.full_snapshot(self.seen_full));
+        let Some((version, full)) = snapshot else {
+            return;
+        };
+        self.seen_full = version;
 
-        if let Some((version, full)) = snapshot {
-            self.seen_full = version;
+        let Some(region) = self.selected_region((full.width, full.height)) else {
+            return;
+        };
+        let Some(jobs) = self.scan_jobs.as_ref() else {
+            return;
+        };
 
-            if let Some(region) = self.selected_region((full.width, full.height)) {
-                let crop = capture::crop_region(&full, region);
-                if let Some(read) = self.analyser.as_ref().and_then(|a| a.read(&crop)) {
-                    self.matrix = Some(algorithm::to_matrix(&read));
-                    // 定格显示"采集到的这一帧"
-                    self.frozen_image = crate::ui::preview::to_render_image(&full);
-                    self.scanning = false;
-                    self.scan_started = None;
-                    self.status = format!(
-                        "已采集并停止 · 命中 {} / 9 · 置信度 {:.2}",
-                        read.filled, read.confidence
-                    )
-                    .into();
-                    cx.notify();
-                    return;
-                }
-            }
+        self.scan_busy.store(true, Ordering::SeqCst);
+        let job = ScanJob {
+            generation: self.scan_generation,
+            frame: full,
+            region,
+        };
+        if jobs.send(job).is_err() {
+            self.scan_busy.store(false, Ordering::SeqCst);
         }
+    }
 
-        // 一直找不到就超时，避免无限空转
+    /// 一直找不到就超时，避免无限空转。
+    fn check_scan_timeout(&mut self, cx: &mut Context<Self>) {
         if self
             .scan_started
             .is_some_and(|started| started.elapsed() > Duration::from_secs(15))
         {
-            self.scanning = false;
-            self.scan_started = None;
+            self.stop_scanning();
             self.status = "15 秒内没找到 3×3 数字格，已停止".into();
             cx.notify();
         }
+    }
+
+    /// 停止查找，并让还在识别线程里的结果作废。
+    fn stop_scanning(&mut self) {
+        self.scanning = false;
+        self.scan_started = None;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
     }
 
     pub fn begin_select(&mut self, cx: &mut Context<Self>) {
@@ -251,8 +353,7 @@ impl SenseApp {
         self.drag_to = None;
         // 重新框选时解除定格，回到实时画面
         self.frozen_image = None;
-        self.scanning = false;
-        self.scan_started = None;
+        self.stop_scanning();
         self.pumping = false;
         self.status = "在预览区按住左键拖拽框选".into();
         cx.notify();
@@ -307,8 +408,7 @@ impl SenseApp {
     /// 开始 / 停止自动识别采集。
     pub fn start_capture(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
-            self.scanning = false;
-            self.scan_started = None;
+            self.stop_scanning();
             self.status = "已停止查找".into();
             cx.notify();
             return;
@@ -333,6 +433,7 @@ impl SenseApp {
         // 进入自动查找：每来一帧识别一次，识别到就定格并停止
         self.frozen_image = None;
         self.matrix = None;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
         self.scanning = true;
         self.scan_started = Some(Instant::now());
         self.seen_full = 0;
@@ -345,8 +446,7 @@ impl SenseApp {
         self.selection = None;
         self.matrix = None;
         self.frozen_image = None;
-        self.scanning = false;
-        self.scan_started = None;
+        self.stop_scanning();
         self.pumping = false;
         self.status = "已清空".into();
         cx.notify();

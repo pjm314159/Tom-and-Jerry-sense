@@ -10,7 +10,7 @@ pub struct Analyser {
 }
 
 impl Analyser {
-    /// 用随仓库分发的样例库构建识别器。
+    /// 用 `assets/examples` 里的模板样例构建识别器。
     pub fn load() -> Result<Self, String> {
         GridReader::from_default_examples().map(|reader| Self { reader })
     }

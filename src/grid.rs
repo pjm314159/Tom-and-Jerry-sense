@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::vision::{self, Mask, Plane};
@@ -80,9 +81,25 @@ struct ManifestEntry {
 }
 
 impl GridReader {
-    /// 默认的样例目录（随仓库分发）。
+    /// 默认的样例目录（随程序分发）。
+    ///
+    /// 优先用 exe 同级的 `assets/examples`，这样把程序拷到别的机器也能跑；
+    /// 开发时编译期目录仍然有效。
     pub fn default_examples() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/examples")
+        let compiled = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/examples");
+        if compiled.is_dir() {
+            return compiled;
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bundled) = exe.parent().map(|root| root.join("assets/examples")) {
+                if bundled.is_dir() {
+                    return bundled;
+                }
+            }
+        }
+
+        compiled
     }
 
     pub fn from_default_examples() -> Result<Self, String> {
@@ -211,58 +228,59 @@ impl GridReader {
         let max_height = (response.height / 2).max(MIN_BLOB_HEIGHT);
         let max_width = (response.width / 2).max(MIN_BLOB_HEIGHT);
 
-        let mut candidates = Vec::new();
-        for component in vision::components(&mask) {
-            if component.area < MIN_BLOB_AREA {
-                continue;
-            }
-            if component.height < MIN_BLOB_HEIGHT || component.height > max_height {
-                continue;
-            }
-            if component.width > max_width {
-                continue;
-            }
-            let aspect = component.width as f32 / component.height.max(1) as f32;
-            if !(0.08..=1.8).contains(&aspect) {
-                continue;
-            }
-
-            let (x0, y0) = (component.x, component.y);
-            let (x1, y1) = (x0 + component.width, y0 + component.height);
-            let window = vision::crop(response, x0, y0, x1, y1);
-            let Some(patch) = normalise(&window) else {
-                continue;
-            };
-
-            let mut best = 0usize;
-            let mut similarity = f32::MIN;
-            for (index, bank) in self.patches.iter().enumerate() {
-                let score: f32 = bank.iter().zip(patch.iter()).map(|(a, b)| a * b).sum();
-                if score > similarity {
-                    similarity = score;
-                    best = index;
+        // 每个连通块独立打分，分给多核；rayon 的 collect 保持原有顺序
+        let mut candidates: Vec<Candidate> = vision::components(&mask)
+            .par_iter()
+            .filter_map(|component| {
+                if component.area < MIN_BLOB_AREA {
+                    return None;
                 }
-            }
-            if similarity < MIN_CANDIDATE_SIM {
-                continue;
-            }
+                if component.height < MIN_BLOB_HEIGHT || component.height > max_height {
+                    return None;
+                }
+                if component.width > max_width {
+                    return None;
+                }
+                let aspect = component.width as f32 / component.height.max(1) as f32;
+                if !(0.08..=1.8).contains(&aspect) {
+                    return None;
+                }
 
-            let holes = count_holes(&window, component.height);
-            let mut label = self.labels.get(best).copied().unwrap_or(0);
-            // 闭环一定是 0，细瘦单笔画一定是 1：几何明确时以几何为准
-            if holes >= 1 {
-                label = 0;
-            } else if aspect <= 0.5 {
-                label = 1;
-            }
+                let (x0, y0) = (component.x, component.y);
+                let (x1, y1) = (x0 + component.width, y0 + component.height);
+                let window = vision::crop(response, x0, y0, x1, y1);
+                let patch = normalise(&window)?;
 
-            candidates.push(Candidate {
-                box_: (x0, y0, x1, y1),
-                center: (component.centroid_x, component.centroid_y),
-                label,
-                similarity,
-            });
-        }
+                let mut best = 0usize;
+                let mut similarity = f32::MIN;
+                for (index, bank) in self.patches.iter().enumerate() {
+                    let score: f32 = bank.iter().zip(patch.iter()).map(|(a, b)| a * b).sum();
+                    if score > similarity {
+                        similarity = score;
+                        best = index;
+                    }
+                }
+                if similarity < MIN_CANDIDATE_SIM {
+                    return None;
+                }
+
+                let holes = count_holes(&window, component.height);
+                let mut label = self.labels.get(best).copied().unwrap_or(0);
+                // 闭环一定是 0，细瘦单笔画一定是 1：几何明确时以几何为准
+                if holes >= 1 {
+                    label = 0;
+                } else if aspect <= 0.5 {
+                    label = 1;
+                }
+
+                Some(Candidate {
+                    box_: (x0, y0, x1, y1),
+                    center: (component.centroid_x, component.centroid_y),
+                    label,
+                    similarity,
+                })
+            })
+            .collect();
 
         candidates.sort_by(|a, b| {
             b.similarity
@@ -550,11 +568,19 @@ fn response_map(bgra: &[u8], width: usize, height: usize) -> Plane {
     let (_lightness, warm_channel) = vision::lab_l_b(bgra, width, height);
     let opened = vision::open(&warm_channel, TOPHAT_KERNEL);
 
-    let mut data = Vec::with_capacity(width * height);
-    for index in 0..width * height {
-        let tophat = warm_channel.data[index] - opened.data[index];
-        data.push(tophat + WARM_WEIGHT * (warm_channel.data[index] - 128.).max(0.));
-    }
+    let mut data = vec![0f32; width * height];
+    data.par_chunks_mut(width)
+        .zip(warm_channel.data.par_chunks(width))
+        .zip(opened.data.par_chunks(width))
+        .for_each(|((out_row, warm_row), opened_row)| {
+            for (out, (warm, opened)) in out_row
+                .iter_mut()
+                .zip(warm_row.iter().zip(opened_row.iter()))
+            {
+                let tophat = warm - opened;
+                *out = tophat + WARM_WEIGHT * (warm - 128.).max(0.);
+            }
+        });
     Plane::new(width, height, data)
 }
 
@@ -564,12 +590,25 @@ fn dark_response_map(bgra: &[u8], width: usize, height: usize) -> Plane {
     let background_l = vision::gaussian_blur(&lightness, DARK_SCALE);
     let background_warm = vision::gaussian_blur(&warm_channel, DARK_SCALE);
 
-    let mut data = Vec::with_capacity(width * height);
-    for index in 0..width * height {
-        let dark = (background_l.data[index] - lightness.data[index]).max(0.);
-        let warm = (warm_channel.data[index] - background_warm.data[index]).max(0.);
-        data.push(warm + DARK_WEIGHT * dark);
-    }
+    let mut data = vec![0f32; width * height];
+    data.par_chunks_mut(width)
+        .zip(lightness.data.par_chunks(width))
+        .zip(warm_channel.data.par_chunks(width))
+        .zip(background_l.data.par_chunks(width))
+        .zip(background_warm.data.par_chunks(width))
+        .for_each(|((((out_row, l_row), warm_row), background_l_row), background_warm_row)| {
+            for (out, (((l, warm), background_l), background_warm)) in out_row.iter_mut().zip(
+                l_row
+                    .iter()
+                    .zip(warm_row.iter())
+                    .zip(background_l_row.iter())
+                    .zip(background_warm_row.iter()),
+            ) {
+                let dark = (background_l - l).max(0.);
+                let warm = (warm - background_warm).max(0.);
+                *out = warm + DARK_WEIGHT * dark;
+            }
+        });
     Plane::new(width, height, data)
 }
 

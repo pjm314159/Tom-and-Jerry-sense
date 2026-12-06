@@ -27,8 +27,8 @@ use windows_capture::{
 
 /// 预览帧的最大宽度，限制 UI 上传开销。
 const PREVIEW_MAX_WIDTH: u32 = 640;
-/// 帧更新间隔（OS 侧节流，非固定帧率）。
-const FRAME_INTERVAL: Duration = Duration::from_millis(60);
+/// 帧更新间隔（OS 侧节流，非固定帧率）。30 ms ≈ 33 FPS，留一点余量保证不低于 30。
+const FRAME_INTERVAL: Duration = Duration::from_millis(30);
 
 /// 一帧 BGRA8 像素数据（与 WGC 交付、gpui 上传的字节序一致，无需通道转换）。
 #[derive(Clone)]
@@ -66,7 +66,8 @@ struct Shared {
     frame_size: (u32, u32),
     preview: Option<FrameData>,
     preview_version: u64,
-    full: Option<FrameData>,
+    /// 最近一帧完整像素。用 `Arc` 共享，识别线程直接引用，不必再拷一份。
+    full: Option<Arc<FrameData>>,
     full_version: u64,
     error: Option<String>,
 }
@@ -126,12 +127,12 @@ impl ScreenCapture {
     }
 
     /// 取最近的完整帧（采集时在本地裁剪用）。
-    pub fn latest_full(&self) -> Option<FrameData> {
+    pub fn latest_full(&self) -> Option<Arc<FrameData>> {
         self.shared.lock().ok().and_then(|shared| shared.full.clone())
     }
 
-    /// 只在有新帧时返回完整帧，避免重复拷贝（自动识别按帧触发）。
-    pub fn full_snapshot(&self, seen: u64) -> Option<(u64, FrameData)> {
+    /// 只在有新帧时返回完整帧的共享引用（自动识别按帧触发，不重复拷贝像素）。
+    pub fn full_snapshot(&self, seen: u64) -> Option<(u64, Arc<FrameData>)> {
         let shared = self.shared.lock().ok()?;
         if shared.full_version == seen {
             return None;
@@ -282,7 +283,7 @@ impl GraphicsCaptureApiHandler for ScreenHandler {
                 if let Ok(mut shared) = self.shared.lock() {
                     shared.preview = Some(preview);
                     shared.preview_version = shared.preview_version.wrapping_add(1);
-                    shared.full = Some(full);
+                    shared.full = Some(Arc::new(full));
                     shared.full_version = shared.full_version.wrapping_add(1);
                 }
             }

@@ -2,6 +2,13 @@
 //!
 //! 这些函数只服务于 `grid` 里的识别算法，所以刻意保持"够用且与参考实现一致"，
 //! 没有做成通用图像库。
+//!
+//! 性能上做了三件不改变结果的事：
+//! * sRGB → 线性用 256 项查找表，省掉每像素 3 次 `powf`；
+//! * 方形全 1 核的形态学拆成行、列两趟（min/max 可分离，结果与二维遍历一致）；
+//! * 逐像素的算子按行用 rayon 分给多核。
+
+use rayon::prelude::*;
 
 /// 单通道 f32 平面。
 #[derive(Clone)]
@@ -82,18 +89,31 @@ pub struct Component {
 pub fn lab_l_b(bgra: &[u8], width: usize, height: usize) -> (Plane, Plane) {
     let mut lightness = Plane::zeros(width, height);
     let mut warm = Plane::zeros(width, height);
-
-    for index in 0..width * height {
-        let offset = index * 4;
-        let (b, g, r) = (
-            bgra[offset] as f32 / 255.,
-            bgra[offset + 1] as f32 / 255.,
-            bgra[offset + 2] as f32 / 255.,
-        );
-        let (l, b_star) = srgb_to_lab(r, g, b);
-        lightness.data[index] = quantise_u8(l * 255. / 100.);
-        warm.data[index] = quantise_u8(b_star + 128.);
+    if width == 0 || height == 0 {
+        return (lightness, warm);
     }
+
+    // 输入是 8bit，线性化只有 256 种取值，查表即可（与逐像素 powf 结果一致）
+    let linear: Vec<f32> = (0..256).map(|value| linearise(value as f32 / 255.)).collect();
+
+    lightness
+        .data
+        .par_chunks_mut(width)
+        .zip(warm.data.par_chunks_mut(width))
+        .enumerate()
+        .for_each(|(y, (lightness_row, warm_row))| {
+            let row = &bgra[y * width * 4..(y + 1) * width * 4];
+            for (x, pixel) in row.chunks_exact(4).enumerate() {
+                let (b, g, r) = (
+                    linear[pixel[0] as usize],
+                    linear[pixel[1] as usize],
+                    linear[pixel[2] as usize],
+                );
+                let (l, b_star) = linear_to_lab(r, g, b);
+                lightness_row[x] = quantise_u8(l * 255. / 100.);
+                warm_row[x] = quantise_u8(b_star + 128.);
+            }
+        });
 
     (lightness, warm)
 }
@@ -110,9 +130,8 @@ fn linearise(channel: f32) -> f32 {
     }
 }
 
-fn srgb_to_lab(r: f32, g: f32, b: f32) -> (f32, f32) {
-    let (r, g, b) = (linearise(r), linearise(g), linearise(b));
-
+/// 线性 sRGB → Lab 的 L 与 b*（`srgb_to_lab` 去掉线性化那一步）。
+fn linear_to_lab(r: f32, g: f32, b: f32) -> (f32, f32) {
     let x = 0.412_453 * r + 0.357_580 * g + 0.180_423 * b;
     let y = 0.212_671 * r + 0.715_160 * g + 0.072_169 * b;
     let z = 0.019_334 * r + 0.119_193 * g + 0.950_227 * b;
@@ -146,34 +165,49 @@ pub fn gaussian_blur(src: &Plane, sigma: f64) -> Plane {
 
 /// 高斯模糊，sigma 按 OpenCV 规则由 ksize 推导。
 pub fn gaussian_blur_ksize(src: &Plane, ksize: usize) -> Plane {
+    if src.width == 0 || src.height == 0 {
+        return Plane::zeros(src.width, src.height);
+    }
+
     let ksize = ksize.max(1) | 1;
     let sigma = 0.3 * ((ksize as f64 - 1.) * 0.5 - 1.) + 0.8;
     let kernel = gaussian_kernel(ksize, sigma);
     let half = (ksize / 2) as isize;
+    let width = src.width;
 
-    let mut horizontal = Plane::zeros(src.width, src.height);
-    for y in 0..src.height {
-        for x in 0..src.width {
-            let mut sum = 0.;
-            for (index, weight) in kernel.iter().enumerate() {
-                let sx = reflect101(x as isize + index as isize - half, src.width as isize);
-                sum += src.at(sx, y) * weight;
+    // 横向：逐行并行
+    let mut horizontal = Plane::zeros(width, src.height);
+    horizontal
+        .data
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let row = &src.data[y * width..(y + 1) * width];
+            for (x, out) in out_row.iter_mut().enumerate() {
+                let mut sum = 0.;
+                for (index, weight) in kernel.iter().enumerate() {
+                    let sx = reflect101(x as isize + index as isize - half, width as isize);
+                    sum += row[sx] * weight;
+                }
+                *out = sum;
             }
-            horizontal.data[y * src.width + x] = sum;
-        }
-    }
+        });
 
-    let mut out = Plane::zeros(src.width, src.height);
-    for y in 0..src.height {
-        for x in 0..src.width {
-            let mut sum = 0.;
+    // 纵向：按"整行累加"做，访存连续；累加顺序与逐像素版本一致
+    let mut out = Plane::zeros(width, src.height);
+    out.data
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            out_row.fill(0.);
             for (index, weight) in kernel.iter().enumerate() {
                 let sy = reflect101(y as isize + index as isize - half, src.height as isize);
-                sum += horizontal.at(x, sy) * weight;
+                let row = &horizontal.data[sy * width..(sy + 1) * width];
+                for (value, sample) in out_row.iter_mut().zip(row.iter()) {
+                    *value += sample * weight;
+                }
             }
-            out.data[y * src.width + x] = sum;
-        }
-    }
+        });
 
     out
 }
@@ -229,35 +263,56 @@ pub fn dilate_plane(src: &Plane, ksize: usize) -> Plane {
 }
 
 fn morph_plane(src: &Plane, ksize: usize, erode: bool) -> Plane {
-    let half = (ksize / 2) as isize;
-    let mut out = Plane::zeros(src.width, src.height);
-    for y in 0..src.height as isize {
-        for x in 0..src.width as isize {
-            let mut value = if erode { f32::MAX } else { f32::MIN };
-            for dy in -half..=half {
-                let sy = y + dy;
-                if sy < 0 || sy >= src.height as isize {
-                    continue;
-                }
-                for dx in -half..=half {
-                    let sx = x + dx;
-                    if sx < 0 || sx >= src.width as isize {
-                        continue;
-                    }
-                    let sample = src.at(sx as usize, sy as usize);
+    let half = ksize / 2;
+    let (width, height) = (src.width, src.height);
+    if width == 0 || height == 0 {
+        return Plane::zeros(width, height);
+    }
+    let neutral = if erode { f32::MAX } else { f32::MIN };
+
+    // 方形全 1 核可分离：先按行取窗口极值，再按列取一次。
+    // 越界样本照旧忽略（等价于把窗口夹到图像内），结果与二维遍历完全一致。
+    let mut rows = Plane::zeros(width, height);
+    rows.data
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let row = &src.data[y * width..(y + 1) * width];
+            for (x, out) in out_row.iter_mut().enumerate() {
+                let low = x.saturating_sub(half);
+                let high = (x + half).min(width - 1);
+                let mut value = neutral;
+                for sample in &row[low..=high] {
                     value = if erode {
-                        value.min(sample)
+                        value.min(*sample)
                     } else {
-                        value.max(sample)
+                        value.max(*sample)
+                    };
+                }
+                *out = value;
+            }
+        });
+
+    let mut out = Plane::zeros(width, height);
+    out.data
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let low = y.saturating_sub(half);
+            let high = (y + half).min(height - 1);
+            out_row.fill(neutral);
+            for sy in low..=high {
+                let row = &rows.data[sy * width..(sy + 1) * width];
+                for (value, sample) in out_row.iter_mut().zip(row.iter()) {
+                    *value = if erode {
+                        value.min(*sample)
+                    } else {
+                        value.max(*sample)
                     };
                 }
             }
-            if value == f32::MAX || value == f32::MIN {
-                value = src.at(x as usize, y as usize);
-            }
-            out.data[y as usize * src.width + x as usize] = value;
-        }
-    }
+        });
+
     out
 }
 
