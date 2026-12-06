@@ -1,0 +1,45 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $stage = "dist/tom-and-jerry-sense"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/tom-and-jerry-sense.exe" $stage
+          # 模板库在运行时从 exe 同级的 assets/examples 读取，必须一起打包
+          Copy-Item -Recurse "assets" $stage
+          $zip = "tom-and-jerry-sense-${{ github.ref_name }}-windows-x64.zip"
+          Compress-Archive -Path $stage -DestinationPath $zip -Force
+          Write-Output "packaged $zip"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "tom-and-jerry-sense-*-windows-x64.zip"
+          generate_release_notes: true
