@@ -91,12 +91,11 @@ impl GridReader {
             return compiled;
         }
 
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(bundled) = exe.parent().map(|root| root.join("assets/examples")) {
-                if bundled.is_dir() {
-                    return bundled;
-                }
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(bundled) = exe.parent().map(|root| root.join("assets/examples"))
+            && bundled.is_dir()
+        {
+            return bundled;
         }
 
         compiled
@@ -143,8 +142,8 @@ impl GridReader {
             let cell_w = width as f32 / 3.;
             let cell_h = height as f32 / 3.;
 
-            for row in 0..3 {
-                for col in 0..3 {
+            for (row, row_cells) in cells.iter().enumerate().take(3) {
+                for (col, label) in row_cells.iter().enumerate().take(3) {
                     let x0 = (col as f32 * cell_w).round() as usize;
                     let y0 = (row as f32 * cell_h).round() as usize;
                     let x1 = ((col + 1) as f32 * cell_w).round() as usize;
@@ -153,7 +152,7 @@ impl GridReader {
                         continue;
                     };
                     patches.push(patch);
-                    labels.push(cells[row][col]);
+                    labels.push(*label);
                 }
             }
         }

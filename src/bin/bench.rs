@@ -75,10 +75,10 @@ fn main() {
                 if same {
                     exact += 1;
                 }
-                for row in 0..3 {
-                    for col in 0..3 {
+                for (row, expected_row) in expected.iter().enumerate().take(3) {
+                    for (col, expected_cell) in expected_row.iter().enumerate().take(3) {
                         cell_total += 1;
-                        if read.cells[row][col] == expected[row][col] {
+                        if read.cells[row][col] == *expected_cell {
                             cell_ok += 1;
                         }
                     }

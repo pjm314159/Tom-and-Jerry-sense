@@ -320,7 +320,7 @@ fn read_frame(
         bgra: source.to_vec(),
     };
 
-    let target_width = width.min(PREVIEW_MAX_WIDTH).max(1);
+    let target_width = width.clamp(1, PREVIEW_MAX_WIDTH);
     let target_height = ((height as f32 * target_width as f32 / width as f32).round() as u32).max(1);
 
     // 最近邻降采样：只为了界面预览，不值得上采样质量算法

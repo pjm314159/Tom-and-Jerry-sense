@@ -10,25 +10,26 @@
 // 纯 GUI 程序：不创建控制台窗口
 #![windows_subsystem = "windows"]
 
-use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 
 use tom_and_jerry_sense::app;
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(420.), px(500.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(360.), px(420.))),
-                titlebar: None,
-                focus: true,
-                ..Default::default()
-            },
-            |_window, cx| cx.new(app::SenseApp::new),
-        )
-        .unwrap();
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        cx.activate(true);
-    });
+    gpui_ce_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(420.), px(500.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(360.), px(420.))),
+                    titlebar: None,
+                    focus: true,
+                    ..Default::default()
+                },
+                |_window, cx| cx.new(app::SenseApp::new),
+            )
+            .unwrap();
+            cx.activate(true);
+        });
 }

@@ -65,7 +65,6 @@ pub struct SenseApp {
     pub(crate) image_rect: Rc<Cell<Bounds<Pixels>>>,
     seen_version: u64,
     seen_full: u64,
-    scan_started: Option<Instant>,
     pumping: bool,
     /// 连接目标后等待第一帧的计时，用于提示「该窗口没有画面」
     connected_at: Option<Instant>,
@@ -132,7 +131,6 @@ impl SenseApp {
             })),
             seen_version: 0,
             seen_full: 0,
-            scan_started: None,
             pumping: false,
             connected_at: None,
         };
@@ -260,7 +258,6 @@ impl SenseApp {
         if self.scanning {
             self.collect_scan(cx);
             self.submit_scan();
-            self.check_scan_timeout(cx);
         }
 
         cx.on_next_frame(window, |this, window, cx| this.pump(window, cx));
@@ -329,22 +326,9 @@ impl SenseApp {
         }
     }
 
-    /// 一直找不到就超时，避免无限空转。
-    fn check_scan_timeout(&mut self, cx: &mut Context<Self>) {
-        if self
-            .scan_started
-            .is_some_and(|started| started.elapsed() > Duration::from_secs(15))
-        {
-            self.stop_scanning();
-            self.status = "15 秒内没找到 3×3 数字格，已停止".into();
-            cx.notify();
-        }
-    }
-
     /// 停止查找，并让还在识别线程里的结果作废。
     fn stop_scanning(&mut self) {
         self.scanning = false;
-        self.scan_started = None;
         self.scan_generation = self.scan_generation.wrapping_add(1);
     }
 
@@ -435,7 +419,6 @@ impl SenseApp {
         self.matrix = None;
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.scanning = true;
-        self.scan_started = Some(Instant::now());
         self.seen_full = 0;
         self.pumping = false;
         self.status = "查找中 · 自动识别 3×3，识别到立即停止".into();

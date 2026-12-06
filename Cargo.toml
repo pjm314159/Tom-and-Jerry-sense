@@ -1,6 +1,6 @@
 [package]
 name = "tom-and-jerry-sense"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [[bin]]
@@ -8,7 +8,8 @@ name = "tom-and-jerry-sense"
 path = "src/main.rs"
 
 [dependencies]
-gpui = "0.2.2"
+gpui-ce = "0.3.0"
+gpui_ce_platform = "0.3.0"
 image = "0.25"
 rayon = "1.10"
 serde = { version = "1.0.229", features = ["derive"] }

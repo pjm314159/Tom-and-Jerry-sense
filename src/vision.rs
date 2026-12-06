@@ -103,7 +103,7 @@ pub fn lab_l_b(bgra: &[u8], width: usize, height: usize) -> (Plane, Plane) {
         .enumerate()
         .for_each(|(y, (lightness_row, warm_row))| {
             let row = &bgra[y * width * 4..(y + 1) * width * 4];
-            for (x, pixel) in row.chunks_exact(4).enumerate() {
+            for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                 let (b, g, r) = (
                     linear[pixel[0] as usize],
                     linear[pixel[1] as usize],
