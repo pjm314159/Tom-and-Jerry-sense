@@ -1,15 +1,17 @@
 [package]
 name = "tom-and-jerry-sense"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
+# gpui 0.3.0 的 gpui-macros 用到 str::trim_prefix，该 API 在 1.100 才稳定
+rust-version = "1.100"
 
 [[bin]]
 name = "tom-and-jerry-sense"
 path = "src/main.rs"
 
 [dependencies]
-gpui-ce = { version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
-gpui_ce_platform = "0.3.0"
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
+gpui_platform = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rayon = "1.10"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -15,7 +15,7 @@ use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, s
 use tom_and_jerry_sense::app;
 
 fn main() {
-    gpui_ce_platform::application()
+    gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(420.), px(500.)), cx);
@@ -29,7 +29,7 @@ fn main() {
                 },
                 |_window, cx| cx.new(app::SenseApp::new),
             )
-            .unwrap();
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

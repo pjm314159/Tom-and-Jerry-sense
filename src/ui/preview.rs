@@ -4,8 +4,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
     Bounds, Context, Corners, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, RenderImage, Size, Window, canvas, div, point, prelude::*, px, rgb, rgba,
-    transparent_black,
+    Pixels, RenderImage, Size, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
@@ -119,7 +118,7 @@ fn paint(
 
     if let Some(image) = image {
         window
-            .paint_image(target, target, Corners::all(px(2.)), 0., image, 0, false)
+            .paint_image(target, target, Corners::all(px(2.)), image, 0, false)
             .ok();
     }
 
@@ -138,9 +137,8 @@ fn paint(
         );
         dim_outside(window, bounds, rect);
         window.paint_quad(
-            PaintQuad::new(rect)
+            fill(rect, rgba(0x4fd1a514))
                 .corner_radii(px(1.))
-                .background(rgba(0x4fd1a514))
                 .border_widths(px(1.))
                 .border_color(rgb(theme::ACCENT)),
         );
@@ -158,9 +156,8 @@ fn paint(
             bounds,
         );
         window.paint_quad(
-            PaintQuad::new(rect)
+            fill(rect, rgba(0x4fd1a51f))
                 .corner_radii(px(1.))
-                .background(rgba(0x4fd1a51f))
                 .border_widths(px(1.))
                 .border_color(rgb(theme::ACCENT)),
         );
@@ -215,15 +212,12 @@ fn dim_outside(window: &mut Window, bounds: Bounds<Pixels>, rect: Bounds<Pixels>
         if r <= l || b <= t {
             continue;
         }
-        window.paint_quad(
-            PaintQuad::new(Bounds {
+        window.paint_quad(fill(
+            Bounds {
                 origin: point(px(l), px(t)),
                 size: gpui::size(px(r - l), px(b - t)),
-            })
-            .corner_radii(px(0.))
-            .background(rgba(0x05070a99))
-            .border_widths(px(0.))
-            .border_color(transparent_black()),
-        );
+            },
+            rgba(0x05070a99),
+        ));
     }
 }

@@ -16,7 +16,7 @@ Rust + [gpui](https://www.gpui.rs/) + [windows-capture](https://crates.io/crates
 ## 环境要求
 
 - Windows 10 1903 及以上 / Windows 11（依赖 Windows Graphics Capture），x64
-- 从源码构建需要 Rust stable（edition 2024）
+- 从源码构建需要 Rust stable 1.100 及以上（edition 2024；gpui 0.3.0 的宏用到 1.100 才稳定的 `str::trim_prefix`）
 
 ## 使用
 
@@ -53,7 +53,7 @@ cargo build --release
 - 重新生成模板库：`cargo run --release --bin bench -- --export`
   改了 `assets/examples` 里的样例后必须重新导出 `assets/templates.bin`，否则正式程序用的还是旧模板。
 - 覆盖自动窗口匹配：`SENSE_TARGET=窗口关键字`（例如 `SENSE_TARGET=GridProbe`）。
-- 性能：识别跑在独立工作线程，界面线程只派发任务与取回结果；`vision` 的逐像素算子按行用 rayon 并行；release profile 开了 thin LTO、单 codegen unit、strip。
+- 性能：识别跑在独立工作线程，界面线程只派发任务与取回结果；`vision` 的逐像素算子按行用 rayon 并行；release profile 开了 fat LTO、单 codegen unit、strip。
 
 ## 目录结构
 
